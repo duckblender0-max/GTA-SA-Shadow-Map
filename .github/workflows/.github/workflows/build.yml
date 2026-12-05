@@ -1,0 +1,28 @@
+name: Build ShadowMapping.asi
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x86
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Build
+        shell: cmd
+        run: cl /nologo /LD /O2 /MT /EHsc ShadowMapping.cpp /Fe:ShadowMapping.asi user32.lib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShadowMapping
+          path: |
+            ShadowMapping.asi
+            ShadowMapping.ini
