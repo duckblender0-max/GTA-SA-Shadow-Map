@@ -304,6 +304,8 @@ static bool g_frameDone = false;
 static bool g_failed = false;
 static bool g_haveMain = false;
 static int  g_frame = 0;
+// thong ke chan doan: 0 draw3D,1 vs,2 rt,3 z,4 blend,5 type,6 novb,7 proj,8 dist,9 decl,10 ok | 11 apply ok,12 no-calls,13 ban dem,14 loi tai nguyen,15 tat/no-main
+static unsigned g_stat[16];
 
 static DWORD g_rs[256];
 static Mat g_world = Identity(), g_view = Identity(), g_proj = Identity();
@@ -535,10 +537,11 @@ static void DrawOne(IDirect3DDevice9* d, const DrawCall& c) {
 
 static void ApplyShadows(IDirect3DDevice9* d) {
     g_frameDone = true;
-    if (g_calls.empty() || !g_enabled || !g_haveMain) return;
+    if (g_calls.empty()) { g_stat[12]++; return; }
+    if (!g_enabled || !g_haveMain) { g_stat[15]++; return; }
     V3 toSun; float sunFade;
-    if (!ComputeSun(toSun, sunFade)) return;          // ban dem / binh minh: khong ve bong
-    if (!EnsureResources(d)) return;
+    if (!ComputeSun(toSun, sunFade)) { g_stat[13]++; return; }          // ban dem / binh minh: khong ve bong
+    if (!EnsureResources(d)) { g_stat[14]++; return; }
 
     const float R = g_cfg.maxDist;
     const float size = (float)g_cfg.mapSize;
@@ -648,6 +651,7 @@ static void ApplyShadows(IDirect3DDevice9* d) {
     g_sb->Apply();
     SafeRelease(oldRT); SafeRelease(oldDS);
     g_inReplay = false;
+    g_stat[11]++;
 
     if (g_frame == 300 || g_frame == 3000)
         Log("frame %d: captured=%d casters=%d receivers=%d sunFade=%.2f", g_frame, (int)g_calls.size(), nCasters, nRecv, sunFade);
@@ -665,22 +669,23 @@ static void OnDraw(IDirect3DDevice9* d, bool indexed, D3DPRIMITIVETYPE type, INT
     if (g_inReplay || !g_active) return;
     if (!g_decl && (g_fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) { On2D(d); return; }
     if (!g_enabled || g_frameDone || g_failed) return;
-    if (g_vs) return;                                     // skinned/shader pipeline: bo qua
-    if (g_rt0 != g_bb) return;                            // chi capture khi dang ve len backbuffer
-    if (!g_rs[D3DRS_ZENABLE] || !g_rs[D3DRS_ZWRITEENABLE]) return;
+    g_stat[0]++;
+    if (g_vs) { g_stat[1]++; return; }                    // skinned/shader pipeline: bo qua
+    if (g_rt0 != g_bb) { g_stat[2]++; return; }           // chi capture khi dang ve len backbuffer
+    if (!g_rs[D3DRS_ZENABLE] || !g_rs[D3DRS_ZWRITEENABLE]) { g_stat[3]++; return; }
     bool at = g_rs[D3DRS_ALPHATESTENABLE] != 0;
-    if (g_rs[D3DRS_ALPHABLENDENABLE] && !at) return;     // kinh, particle...
-    if (type != D3DPT_TRIANGLELIST && type != D3DPT_TRIANGLESTRIP) return;
-    if (!g_vb || (indexed && !g_ib)) return;
+    if (g_rs[D3DRS_ALPHABLENDENABLE] && !at) { g_stat[4]++; return; }     // kinh, particle...
+    if (type != D3DPT_TRIANGLELIST && type != D3DPT_TRIANGLESTRIP) { g_stat[5]++; return; }
+    if (!g_vb || (indexed && !g_ib)) { g_stat[6]++; return; }
     if ((int)g_calls.size() >= g_cfg.maxReceivers) return;
-    if (fabsf(g_proj.m[3][3]) > 0.001f) return;           // khong phai phoi canh
+    if (fabsf(g_proj.m[3][3]) > 0.001f) { g_stat[7]++; return; }           // khong phai phoi canh
     V3 cam = CamFromView(g_view);
     V3 wp = { g_world.m[3][0], g_world.m[3][1], g_world.m[3][2] };
     float dist = Len(wp - cam);
     float lim = g_cfg.maxDist + (g_cfg.casterPad > g_cfg.receiverPad ? g_cfg.casterPad : g_cfg.receiverPad);
-    if (dist > lim) return;
+    if (dist > lim) { g_stat[8]++; return; }
     DeclInfo* di = GetDeclInfo(d);
-    if (!di || !di->valid || !di->decl) return;
+    if (!di || !di->valid || !di->decl) { g_stat[9]++; return; }
 
     DrawCall c = {};
     c.world = g_world;
@@ -696,6 +701,7 @@ static void OnDraw(IDirect3DDevice9* d, bool indexed, D3DPRIMITIVETYPE type, INT
     c.startIdx = startIdx; c.primCount = primCount; c.startVertex = startVertex; c.indexed = indexed;
     c.cull = g_rs[D3DRS_CULLMODE]; c.dist = dist;
     g_calls.push_back(c);
+    g_stat[10]++;
     g_mainView = g_view; g_mainProj = g_proj; g_haveMain = true;
 }
 
@@ -769,6 +775,14 @@ static HRESULT __stdcall H_Present(IDirect3DDevice9* d, const RECT* a, const REC
         bool k = (GetAsyncKeyState(g_cfg.toggleKey) & 0x8000) != 0;
         if (k && !prev) { g_enabled = !g_enabled; Log("Toggle -> %s", g_enabled ? "ON" : "OFF"); }
         prev = k;
+    }
+    if (g_frame > 0 && g_frame % 600 == 0 && g_frame <= 6000) {
+        Log("frame %d | gio game=%d:%02d | draw3D=%u rejVS=%u rejRT=%u rejZ=%u rejBlend=%u rejType=%u rejNoVB=%u rejProj=%u rejDist=%u rejDecl=%u OK=%u",
+            g_frame, (int)*(volatile BYTE*)0xB70153, (int)*(volatile BYTE*)0xB70152,
+            g_stat[0], g_stat[1], g_stat[2], g_stat[3], g_stat[4], g_stat[5], g_stat[6], g_stat[7], g_stat[8], g_stat[9], g_stat[10]);
+        Log("          apply: ok=%u noCalls=%u banDem=%u loiTaiNguyen=%u tat/noMain=%u enabled=%d failed=%d",
+            g_stat[11], g_stat[12], g_stat[13], g_stat[14], g_stat[15], (int)g_enabled, (int)g_failed);
+        memset(g_stat, 0, sizeof(g_stat));
     }
     ClearCalls();
     g_frameDone = false; g_haveMain = false; g_frame++;
